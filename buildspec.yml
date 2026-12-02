@@ -11,7 +11,7 @@ phases:
       - npm ci
       - npm run build
       - cd "$CODEBUILD_SRC_DIR"
-      - pip install --platform manylinux2014_x86_64 --implementation cp --python-version 3.11 --only-binary=:all: --target lambda-package -r lambda/seemab-api/requirements.txt
+      - 'pip install --platform manylinux2014_x86_64 --implementation cp --python-version 3.11 --only-binary=:all: --target lambda-package -r lambda/seemab-api/requirements.txt'
       - cp lambda/seemab-api/lambda_function.py lambda-package/
       - cd lambda-package
       - zip -r ../lambda.zip .
