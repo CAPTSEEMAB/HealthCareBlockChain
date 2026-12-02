@@ -1,0 +1,21 @@
+version: 0.2
+
+env:
+  variables:
+    AWS_REGION: us-east-1
+    LAMBDA_FUNCTION_NAME: seemab-api
+    FRONTEND_BUCKET: seemab-ehr-frontend-974086409093
+    CLOUDFRONT_DISTRIBUTION_ID: E2ZUOQHJY83K63
+
+phases:
+  build:
+    commands:
+      - unzip -o lambda.zip -d /tmp/lambda
+      - cd /tmp/lambda
+      - zip -r /tmp/lambda-deploy.zip .
+      - aws lambda update-function-code --region "$AWS_REGION" --function-name "$LAMBDA_FUNCTION_NAME" --zip-file fileb:///tmp/lambda-deploy.zip --publish
+      - aws lambda wait function-updated --region "$AWS_REGION" --function-name "$LAMBDA_FUNCTION_NAME"
+      - cd "$CODEBUILD_SRC_DIR"
+      - unzip -o frontend.zip -d /tmp/frontend
+      - aws s3 sync /tmp/frontend/frontend/dist "s3://$FRONTEND_BUCKET/" --delete --region "$AWS_REGION"
+      - aws cloudfront create-invalidation --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" --paths "/*"

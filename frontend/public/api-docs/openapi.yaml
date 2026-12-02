@@ -1,0 +1,486 @@
+openapi: 3.0.3
+info:
+  title: Seemab EHR API
+  version: 1.0.0
+  description: |
+    Production API for the Seemab Electronic Health Record system.
+    All endpoints are served by a single AWS Lambda behind API Gateway.
+    Authenticate with `POST /api/auth/login`, then send the returned token as
+    `Authorization: Bearer <token>`.
+servers:
+  - url: https://ibvaplb3r3.execute-api.us-east-1.amazonaws.com/prod
+    description: Production (API Gateway to Lambda)
+tags:
+  - name: Auth
+  - name: Admin
+  - name: Doctor
+  - name: Patient
+  - name: Consent
+  - name: Records
+  - name: GDPR
+security:
+  - bearerAuth: []
+paths:
+  /api/auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a new patient account
+      security: []
+      requestBody:
+        $ref: '#/components/requestBodies/Credentials'
+      responses:
+        '201':
+          description: Account created (patient role), returns a token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400': { $ref: '#/components/responses/Error' }
+        '409': { description: Email already registered }
+  /api/auth/login:
+    post:
+      tags: [Auth]
+      summary: Log in and receive a bearer token
+      security: []
+      requestBody:
+        $ref: '#/components/requestBodies/Credentials'
+      responses:
+        '200':
+          description: Login successful
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '401': { $ref: '#/components/responses/Error' }
+  /api/auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Refresh the current session token
+      responses:
+        '200': { description: New token issued }
+        '401': { $ref: '#/components/responses/Error' }
+  /api/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Log out the current session
+      responses:
+        '200': { description: Logged out }
+  /api/auth/me:
+    get:
+      tags: [Auth]
+      summary: Get the current user
+      responses:
+        '200':
+          description: Current user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '401': { $ref: '#/components/responses/Error' }
+
+  /api/admin/users:
+    get:
+      tags: [Admin]
+      summary: List users
+      x-roles: [admin]
+      responses:
+        '200': { description: User list }
+        '403': { $ref: '#/components/responses/Error' }
+    post:
+      tags: [Admin]
+      summary: Create a user (doctor, patient, auditor, or admin)
+      x-roles: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, fullName, role]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 10 }
+                fullName: { type: string }
+                role: { type: string, enum: [doctor, patient, auditor, admin] }
+      responses:
+        '201': { description: User created }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/admin/records:
+    get:
+      tags: [Admin]
+      summary: List all records
+      x-roles: [admin]
+      responses:
+        '200': { description: Record list }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/admin/records/upload:
+    post:
+      tags: [Admin, Records]
+      summary: Upload an encrypted record for a patient; doctors are auto-shared and notified
+      x-roles: [admin]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, patientId, policyId]
+              properties:
+                file: { type: string, format: binary }
+                patientId: { type: string }
+                policyId: { type: string }
+      responses:
+        '201': { description: Record stored (encrypted at rest) }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/admin/records/{id}/erase:
+    post:
+      tags: [Admin, Records]
+      summary: Erase a record (GDPR right to erasure)
+      x-roles: [admin]
+      parameters:
+        - $ref: '#/components/parameters/RecordId'
+      responses:
+        '200': { description: Record erased }
+        '404': { description: Record not found }
+  /api/admin/audit-logs:
+    get:
+      tags: [Admin]
+      summary: List audit logs
+      x-roles: [admin, auditor]
+      responses:
+        '200': { description: Audit log entries }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/admin/policies:
+    get:
+      tags: [Admin]
+      summary: List access policies
+      x-roles: [admin]
+      responses:
+        '200': { description: Policy list }
+    post:
+      tags: [Admin]
+      summary: Create or update an access policy
+      x-roles: [admin]
+      responses:
+        '200': { description: Policy saved }
+        '400': { $ref: '#/components/responses/Error' }
+  /api/admin/access-requests:
+    get:
+      tags: [Admin]
+      summary: List doctor access requests
+      x-roles: [admin]
+      responses:
+        '200': { description: Access request list }
+  /api/admin/access-requests/{rid}/{did}/{action}:
+    post:
+      tags: [Admin]
+      summary: Approve or deny a doctor's access request
+      x-roles: [admin]
+      parameters:
+        - name: rid
+          in: path
+          required: true
+          description: Record ID
+          schema: { type: string }
+        - name: did
+          in: path
+          required: true
+          description: Doctor ID
+          schema: { type: string }
+        - name: action
+          in: path
+          required: true
+          schema: { type: string, enum: [approve, deny] }
+      responses:
+        '200': { description: Decision recorded }
+        '404': { description: Request not found }
+  /api/admin/stats:
+    get:
+      tags: [Admin]
+      summary: Dashboard statistics
+      x-roles: [admin]
+      responses:
+        '200': { description: Aggregate statistics }
+
+  /api/doctor/dashboard:
+    get:
+      tags: [Doctor]
+      summary: Doctor dashboard summary
+      x-roles: [doctor]
+      responses:
+        '200': { description: Dashboard data }
+  /api/doctor/patients:
+    get:
+      tags: [Doctor]
+      summary: List patients
+      x-roles: [doctor]
+      responses:
+        '200': { description: Patient list }
+  /api/doctor/patients/{pid}/records:
+    get:
+      tags: [Doctor]
+      summary: List a patient's records (only those the doctor is allowed to see)
+      x-roles: [doctor]
+      parameters:
+        - name: pid
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Record list }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/doctor/notifications:
+    get:
+      tags: [Doctor]
+      summary: List my notifications (new patient uploads)
+      x-roles: [doctor]
+      responses:
+        '200': { description: Notification list with unread count }
+  /api/doctor/notifications/{notificationId}/read:
+    post:
+      tags: [Doctor]
+      summary: Mark a notification as read
+      x-roles: [doctor]
+      parameters:
+        - name: notificationId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Notification marked read }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/doctor/my-requests:
+    get:
+      tags: [Doctor]
+      summary: List the doctor's own access requests
+      x-roles: [doctor]
+      responses:
+        '200': { description: Request list }
+  /api/doctor/request-access:
+    post:
+      tags: [Doctor]
+      summary: Request access to a record
+      x-roles: [doctor]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [recordId, purpose]
+              properties:
+                recordId: { type: string }
+                purpose: { type: string }
+                emergency: { type: boolean, default: false }
+      responses:
+        '201': { description: Request submitted }
+        '400': { $ref: '#/components/responses/Error' }
+  /api/doctor/approved-records:
+    get:
+      tags: [Doctor]
+      summary: List records the doctor has been approved to access
+      x-roles: [doctor]
+      responses:
+        '200': { description: Approved record list }
+  /api/doctor/access-request:
+    post:
+      tags: [Doctor]
+      summary: Access a record using an approved request
+      x-roles: [doctor]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [recordId]
+              properties:
+                recordId: { type: string }
+                purpose: { type: string }
+                emergency: { type: boolean, default: false }
+      responses:
+        '200': { description: Record access granted }
+        '403': { $ref: '#/components/responses/Error' }
+
+  /api/patient/dashboard:
+    get:
+      tags: [Patient]
+      summary: Patient dashboard summary
+      x-roles: [patient]
+      responses:
+        '200': { description: Dashboard data }
+  /api/patient/records:
+    get:
+      tags: [Patient]
+      summary: List my records
+      x-roles: [patient]
+      responses:
+        '200': { description: Record list }
+  /api/patient/records/upload:
+    post:
+      tags: [Patient, Records]
+      summary: Upload an encrypted record for myself; all doctors are notified
+      x-roles: [patient]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, title]
+              properties:
+                file: { type: string, format: binary, description: FHIR JSON bundle or text, max 256 KB }
+                title: { type: string }
+                category: { type: string }
+                sensitivity: { type: string, enum: [low, medium, high] }
+                notes: { type: string }
+      responses:
+        '201': { description: Record stored; response includes notifiedDoctors count }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/patient/consents:
+    get:
+      tags: [Patient, Consent]
+      summary: List my consents
+      x-roles: [patient]
+      responses:
+        '200': { description: Consent list }
+  /api/patient/records/{id}/view:
+    get:
+      tags: [Patient, Records]
+      summary: View a record (decrypted for the owner)
+      x-roles: [patient]
+      parameters:
+        - $ref: '#/components/parameters/RecordId'
+      responses:
+        '200': { description: Decrypted record }
+        '404': { description: Record not found }
+  /api/patient/records/{id}/export:
+    get:
+      tags: [Patient, Records]
+      summary: Export a record
+      x-roles: [patient]
+      parameters:
+        - $ref: '#/components/parameters/RecordId'
+      responses:
+        '200': { description: Exported record file }
+        '404': { description: Record not found }
+  /api/patient/audit-logs:
+    get:
+      tags: [Patient]
+      summary: View audit logs for my records
+      x-roles: [patient]
+      responses:
+        '200': { description: Audit log entries }
+
+  /api/gdpr/export:
+    get:
+      tags: [GDPR]
+      summary: Export all of my personal data (GDPR Article 15)
+      x-roles: [patient]
+      responses:
+        '200': { description: Personal data export }
+
+  /api/consent/grant:
+    post:
+      tags: [Consent]
+      summary: Grant a doctor access to a record
+      x-roles: [patient]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [recordId, doctorId]
+              properties:
+                recordId: { type: string }
+                doctorId: { type: string }
+                purpose: { type: string }
+      responses:
+        '200': { description: Consent granted }
+        '400': { $ref: '#/components/responses/Error' }
+  /api/consent/revoke:
+    post:
+      tags: [Consent]
+      summary: Revoke a doctor's access to a record
+      x-roles: [patient]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [recordId, doctorId]
+              properties:
+                recordId: { type: string }
+                doctorId: { type: string }
+      responses:
+        '200': { description: Consent revoked }
+        '400': { $ref: '#/components/responses/Error' }
+
+  /api/records/verify-integrity:
+    post:
+      tags: [Records]
+      summary: Verify record integrity
+      x-roles: [admin, auditor, patient]
+      responses:
+        '200': { description: Integrity check result }
+  /api/records/{id}/history:
+    get:
+      tags: [Records]
+      summary: Get a record's change history
+      x-roles: [admin, auditor, patient]
+      parameters:
+        - $ref: '#/components/parameters/RecordId'
+      responses:
+        '200': { description: History entries }
+        '404': { description: Record not found }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token returned by `POST /api/auth/login`.
+  parameters:
+    RecordId:
+      name: id
+      in: path
+      required: true
+      description: Record ID
+      schema: { type: string }
+  requestBodies:
+    Credentials:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [email, password]
+            properties:
+              email: { type: string, format: email }
+              password: { type: string }
+              fullName: { type: string, description: Required on register only }
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error: { type: string }
+  schemas:
+    AuthResponse:
+      type: object
+      properties:
+        token: { type: string }
+        userId: { type: string }
+        email: { type: string, format: email }
+        role: { type: string, enum: [doctor, patient, auditor, admin] }
+        fullName: { type: string }
+        message: { type: string }

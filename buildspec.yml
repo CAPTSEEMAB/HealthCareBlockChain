@@ -1,0 +1,24 @@
+version: 0.2
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.11
+      nodejs: 20
+  build:
+    commands:
+      - cd "$CODEBUILD_SRC_DIR/frontend"
+      - npm ci
+      - npm run build
+      - cd "$CODEBUILD_SRC_DIR"
+      - pip install --target lambda-package --requirement lambda/seemab-api/requirements.txt
+      - cp lambda/seemab-api/lambda_function.py lambda-package/
+      - cd lambda-package
+      - zip -r ../lambda.zip .
+      - cd "$CODEBUILD_SRC_DIR"
+      - zip -r frontend.zip frontend/dist
+
+artifacts:
+  files:
+    - lambda.zip
+    - frontend.zip

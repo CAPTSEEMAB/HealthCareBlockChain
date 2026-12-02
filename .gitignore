@@ -1,0 +1,35 @@
+# dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# env / secrets
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# build artefacts
+dist/
+build/
+coverage/
+.cache/
+
+# fabric wallets & generated material
+backend/.fabric/wallet/
+infrastructure/fabric-samples/
+infrastructure/crypto-config/
+infrastructure/channel-artifacts/
+
+# logs / runtime
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# editor
+.vscode/
+.idea/
+.DS_Store
