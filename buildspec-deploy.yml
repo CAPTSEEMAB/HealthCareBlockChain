@@ -10,12 +10,8 @@ env:
 phases:
   build:
     commands:
-      - mkdir -p /tmp/lambda /tmp/lambda-source
-      - test "$(aws lambda get-function --region "$AWS_REGION" --function-name "$LAMBDA_FUNCTION_NAME" --query 'Configuration.State' --output text)" = "Active"
-      - aws lambda get-function --region "$AWS_REGION" --function-name "$LAMBDA_FUNCTION_NAME" --query 'Code.Location' --output text | xargs -I '{}' curl -fLsS '{}' -o /tmp/current-lambda.zip
-      - unzip -oq /tmp/current-lambda.zip -d /tmp/lambda
-      - unzip -oq lambda.zip -d /tmp/lambda-source
-      - cp /tmp/lambda-source/lambda_function.py /tmp/lambda/lambda_function.py
+      - mkdir -p /tmp/lambda
+      - unzip -oq lambda.zip -d /tmp/lambda
       - cd /tmp/lambda
       - zip -r /tmp/lambda-deploy.zip .
       - aws lambda update-function-code --region "$AWS_REGION" --function-name "$LAMBDA_FUNCTION_NAME" --zip-file fileb:///tmp/lambda-deploy.zip --publish
