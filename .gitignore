@@ -33,3 +33,9 @@ yarn-error.log*
 .vscode/
 .idea/
 .DS_Store
+
+# research documents and temporary report extras
+seemabresearch/
+*.tex
+*.pdf
+*.md
