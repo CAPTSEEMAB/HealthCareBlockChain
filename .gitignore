@@ -39,3 +39,5 @@ seemabresearch/
 *.tex
 *.pdf
 *.md
+__pycache__/
+*.pyc
