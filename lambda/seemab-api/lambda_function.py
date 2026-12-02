@@ -18,20 +18,30 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from email import policy as email_policy
 from email.parser import BytesParser
+from functools import lru_cache
 from urllib.parse import unquote
 
 import boto3
+import requests
 from boto3.dynamodb.conditions import Attr, Key
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from eth_account import Account
+from eth_abi import encode
+from eth_utils import keccak
 
 REGION = os.environ.get("AWS_REGION", "us-east-1")
 KMS_KEY_ALIAS = os.environ.get("KMS_KEY_ALIAS", "alias/seemab-ehr-prod")
+PINATA_SECRET_NAME = os.environ.get("PINATA_SECRET_NAME", "seemab/pinata")
+PINATA_API_URL = "https://api.pinata.cloud/pinning/pinFileToIPFS"
+BLOCKCHAIN_RPC_ENDPOINT = os.environ.get("BLOCKCHAIN_RPC_ENDPOINT", "https://ethereum-sepolia-rpc.publicnode.com")
+BLOCKCHAIN_CONTRACT_ADDRESS = os.environ.get("BLOCKCHAIN_CONTRACT_ADDRESS", "")
 MAX_UPLOAD_BYTES = 256 * 1024
 PBKDF2_ITERATIONS = 200_000
 ADMIN_CREATABLE_ROLES = {"doctor", "admin", "auditor"}
 
 dynamodb = boto3.resource("dynamodb", region_name=REGION)
 kms = boto3.client("kms", region_name=REGION)
+secrets_manager = boto3.client("secretsmanager", region_name=REGION)
 users_t = dynamodb.Table("ehr_users")
 records_t = dynamodb.Table("ehr_records")
 consents_t = dynamodb.Table("ehr_consents")
@@ -232,6 +242,10 @@ def record_meta(record):
         "recordId": record["id"],
         "id": record["id"],
         "cid": record.get("cid"),
+        "ipfsCid": record.get("ipfsCid") or record.get("cid"),
+        "blockchainStatus": record.get("blockchainStatus"),
+        "blockchainNetwork": record.get("blockchainNetwork"),
+        "blockchainTxHash": record.get("blockchainTxHash"),
         "title": record.get("title"),
         "category": record.get("category"),
         "sensitivity": record.get("sensitivity"),
@@ -399,6 +413,97 @@ def admin_list_records(event, actor, match):
     return respond(200, {"records": sorted(records, key=lambda r: r.get("createdAt") or "", reverse=True)})
 
 
+@lru_cache(maxsize=1)
+def get_integration_secrets():
+    try:
+        secret = secrets_manager.get_secret_value(SecretId=PINATA_SECRET_NAME)
+        value = secret.get("SecretString") or ""
+        parsed = json.loads(value)
+        if not isinstance(parsed, dict):
+            raise ValueError("Secret must be a JSON object")
+        return parsed
+    except Exception as exc:
+        raise ApiError(503, "IPFS integration is not configured: {}".format(str(exc)))
+
+
+def pin_to_pinata(ciphertext, record_id, content_hash):
+    try:
+        config = get_integration_secrets()
+        jwt = config.get("pinataJwt") or ""
+        if not jwt:
+            raise ApiError(503, "Pinata secret is missing pinataJwt")
+        response = requests.post(
+            PINATA_API_URL,
+            headers={"Authorization": "Bearer {}".format(jwt)},
+            files={"file": ("{}.enc".format(record_id), ciphertext, "application/octet-stream")},
+            data={
+                "pinataOptions": json.dumps({"cidVersion": 1}),
+                "pinataMetadata": json.dumps({
+                    "name": "{}.enc".format(record_id),
+                    "keyvalues": {"recordId": record_id, "contentHash": content_hash},
+                }),
+            },
+            timeout=30,
+        )
+        if response.status_code not in (200, 201):
+            raise ApiError(502, "Pinata rejected the upload: {}".format(response.text[:300]))
+        result = response.json()
+        cid = result.get("IpfsHash")
+        if not cid:
+            raise ApiError(502, "Pinata returned no IPFS CID")
+        return cid
+    except ApiError:
+        raise
+    except Exception as exc:
+        raise ApiError(503, "Unable to connect to Pinata: {}".format(str(exc)))
+
+
+def rpc_request(method, params):
+    response = requests.post(
+        BLOCKCHAIN_RPC_ENDPOINT,
+        json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+        timeout=30,
+    )
+    if response.status_code != 200:
+        raise ApiError(502, "Ethereum Sepolia RPC rejected the request")
+    payload = response.json()
+    if "error" in payload:
+        raise ApiError(502, "Ethereum Sepolia RPC error: {}".format(payload["error"]))
+    return payload.get("result")
+
+
+def anchor_on_sepolia(record_id, cid, content_hash):
+    config = get_integration_secrets()
+    private_key = config.get("blockchainPrivateKey") or ""
+    if not private_key:
+        return {"status": "pending", "network": "ethereum-sepolia"}
+    if not BLOCKCHAIN_CONTRACT_ADDRESS:
+        return {"status": "pending", "network": "ethereum-sepolia"}
+    account = Account.from_key(private_key)
+    selector = keccak(text="anchorRecord(bytes32,string,bytes32)")[:4]
+    record_bytes = bytes.fromhex(record_id.replace("-", ""))
+    content_hash_bytes = bytes.fromhex(content_hash)
+    arguments = encode(["bytes32", "string", "bytes32"], [record_bytes, cid, content_hash_bytes])
+    data = "0x" + (selector + arguments).hex()
+    chain_id = int(rpc_request("eth_chainId", []), 16)
+    nonce = int(rpc_request("eth_getTransactionCount", [account.address, "latest"]), 16)
+    gas_price = int(rpc_request("eth_gasPrice", []), 16)
+    destination = BLOCKCHAIN_CONTRACT_ADDRESS
+    gas_limit = int(rpc_request("eth_estimateGas", [{"from": account.address, "to": destination, "data": data}]), 16)
+    transaction = {
+        "chainId": chain_id,
+        "nonce": nonce,
+        "gas": gas_limit,
+        "gasPrice": gas_price,
+        "to": destination,
+        "value": 0,
+        "data": data,
+    }
+    signed = Account.sign_transaction(transaction, private_key)
+    tx_hash = rpc_request("eth_sendRawTransaction", ["0x" + signed.raw_transaction.hex()])
+    return {"status": "anchored", "network": "ethereum-sepolia", "txHash": tx_hash}
+
+
 def store_record(actor, patient_id, uploaded, fields, auto_share_doctors=False):
     if len(uploaded["content"]) > MAX_UPLOAD_BYTES:
         raise ApiError(413, "File too large; limit is {} KB".format(MAX_UPLOAD_BYTES // 1024))
@@ -412,9 +517,15 @@ def store_record(actor, patient_id, uploaded, fields, auto_share_doctors=False):
     ciphertext = AESGCM(dek).encrypt(nonce, uploaded["content"], record_id.encode())
     wrapped_dek = kms.encrypt(KeyId=KMS_KEY_ALIAS, Plaintext=dek)["CiphertextBlob"]
     content_hash = hashlib.sha256(ciphertext).hexdigest()
+    cid = pin_to_pinata(ciphertext, record_id, content_hash)
+    blockchain = anchor_on_sepolia(record_id, cid, content_hash)
     item = {
         "id": record_id,
-        "cid": "seemab:" + content_hash[:32],
+        "cid": cid,
+        "ipfsCid": cid,
+        "blockchainStatus": blockchain["status"],
+        "blockchainNetwork": blockchain["network"],
+        "blockchainTxHash": blockchain.get("txHash"),
         "patientId": patient_id,
         "title": (fields.get("title") or "").strip() or uploaded["filename"],
         "category": (fields.get("category") or "general").strip(),
@@ -434,7 +545,12 @@ def store_record(actor, patient_id, uploaded, fields, auto_share_doctors=False):
     }
     records_t.put_item(Item=item)
     audit("RECORD_UPLOAD", actor, patient_id, record_id, {"cid": item["cid"], "sizeBytes": item["sizeBytes"]})
-    audit("LEDGER_ANCHOR", actor, patient_id, record_id, {"contentHash": content_hash})
+    audit("LEDGER_ANCHOR", actor, patient_id, record_id, {
+        "contentHash": content_hash,
+        "cid": item["cid"],
+        "blockchainStatus": item["blockchainStatus"],
+        "blockchainTxHash": item.get("blockchainTxHash"),
+    })
     return item
 
 
@@ -773,7 +889,8 @@ def verify_integrity(event, actor, match):
         raise ApiError(403, "You can only verify your own records")
     actual = hashlib.sha256(bytes(record["ciphertext"])).hexdigest()
     anchors = scan_all(audit_t, FilterExpression=Attr("recordId").eq(record["id"]) & Attr("event").eq("LEDGER_ANCHOR"))
-    anchored = anchors[0]["metadata"].get("contentHash") if anchors else None
+    anchor = anchors[0]["metadata"] if anchors else {}
+    anchored = anchor.get("contentHash")
     expected = record["contentHash"]
     return respond(200, {
         "recordId": record["id"],
@@ -781,6 +898,10 @@ def verify_integrity(event, actor, match):
         "actualHash": actual,
         "offChainMatch": actual == expected,
         "onChainMatch": anchored == expected,
+        "cid": record.get("ipfsCid") or record.get("cid"),
+        "blockchainStatus": record.get("blockchainStatus"),
+        "blockchainTxHash": record.get("blockchainTxHash"),
+        "blockchainNetwork": record.get("blockchainNetwork"),
     })
 
 
