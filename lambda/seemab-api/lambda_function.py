@@ -18,7 +18,6 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from email import policy as email_policy
 from email.parser import BytesParser
-from functools import lru_cache
 from urllib.parse import unquote
 
 import boto3
@@ -413,7 +412,6 @@ def admin_list_records(event, actor, match):
     return respond(200, {"records": sorted(records, key=lambda r: r.get("createdAt") or "", reverse=True)})
 
 
-@lru_cache(maxsize=1)
 def get_integration_secrets():
     try:
         secret = secrets_manager.get_secret_value(SecretId=PINATA_SECRET_NAME)
@@ -913,10 +911,19 @@ def record_history(event, actor, match):
     return respond(200, {"history": history})
 
 
+def health_check(event, actor, match):
+    return respond(200, {
+        "status": "healthy",
+        "service": "seemab-ehr-api",
+        "timestamp": now_iso(),
+    })
+
+
 # ---------- routing ----------
 
 ADMIN, DOCTOR, PATIENT, ANY = {"admin"}, {"doctor"}, {"patient"}, {"*"}
 ROUTES = [
+    ("GET", r"^/api/health$", None, health_check),
     ("POST", r"^/api/auth/register$", None, auth_register),
     ("POST", r"^/api/auth/login$", None, auth_login),
     ("POST", r"^/api/auth/refresh$", ANY, auth_refresh),
