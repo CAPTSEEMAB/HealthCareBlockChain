@@ -43,6 +43,8 @@ __pycache__/
 .ruff_cache/
 .coverage
 
+*.pptx
+
 # deployment and local tooling
 dist/
 lambda-package/
