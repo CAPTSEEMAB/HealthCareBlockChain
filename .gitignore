@@ -43,3 +43,9 @@ __pycache__/
 *.pyc
 .ruff_cache/
 .coverage
+
+# deployment and local tooling
+dist/
+lambda-package/
+lambda.zip
+frontend.zip
